@@ -1,0 +1,17 @@
+comet_ml==3.43.2
+numpy<2.0.0
+pixabay==0.0.5
+protobuf==5.27.1
+python-dotenv==1.0.1
+Requests==2.32.3
+roboflow==1.1.33
+scipy==1.14.0
+simple_image_download==0.5
+ultralytics==8.2.25
+vidgear==0.3.2
+opencv-python
+torch
+google-cloud-bigquery
+yt_dlp
+twilio
+pytz

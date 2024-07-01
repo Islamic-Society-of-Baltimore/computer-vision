@@ -1,0 +1,14 @@
+{
+  "Twilio": {
+    "account_sid": "your_account_sid_here",
+    "auth_token": "your_auth_token_here",
+    "from_number": "your_twilio_from_number_here",
+    "to_number": "your_twilio_to_number_here"
+  },
+  "BigQuery": {
+    "service_account_file": "isb-bigquery-project.json",
+    "project_id": "isb-bigquery-project",
+    "dataset_id": "computer_vision",
+    "table_id": "traffic_patterns"
+  }
+}
