@@ -10,6 +10,7 @@ import argparse
 from vidgear.gears import CamGear
 import json
 from twilio.rest import Client
+from utils import parse_arguments, resize_frame
 
 # Define classes for object detection
 desired_classes = ['person', 'backpack', 'suitcase', 'handbag']
@@ -81,7 +82,7 @@ def main():
 
     # Initialize video stream
     if args.rtsp_url:
-        cap = CamGear(source=args.rtsp_url, stream_mode=True, logging=True).start()
+        cap = cv2.VideoCapture(args.rtsp_url)
     elif args.youtube_url:
         cap = CamGear(source=args.youtube_url, stream_mode=True, logging=True).start()
     else:
@@ -110,10 +111,19 @@ def main():
 
     while True:
         # Read frame from video stream
-        frame = cap.read()
-        if frame is None:
-            print("Error: No frame received.")
-            break
+        if args.rtsp_url:
+            ret, frame = cap.read()
+            if not ret:
+                print("Error: Failed to receive frame.")
+                break
+        elif args.youtube_url:
+            frame = cap.read()
+            if frame is None:
+                print("Error: No frame received.")
+                break
+
+        # Add this line here
+        frame = resize_frame(frame)
 
         current_time = time.time()
         frame_count += 1
