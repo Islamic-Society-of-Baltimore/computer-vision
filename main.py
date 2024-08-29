@@ -1,251 +1,278 @@
 import cv2
 import numpy as np
 from ultralytics import YOLO
-from tracker import CentroidTracker
-from datetime import datetime, timedelta
 import time
 import pytz
 from google.cloud import bigquery
-import argparse
 from vidgear.gears import CamGear
-import json
+import yaml
 from twilio.rest import Client
-from utils import parse_arguments, resize_frame
+import threading
+import queue
+import tkinter as tk
+from tkinter import ttk
+import logging
 
-# Define classes for object detection
-desired_classes = ['person', 'backpack', 'suitcase', 'handbag']
-vehicle_classes = ['car', 'motorcycle', 'bus', 'truck', 'bicycle']
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
-# Set detection thresholds
-confidence_threshold = 0.1  # Minimum confidence score for object detection
-alert_threshold = 10  # Number of people that triggers an alert
+class ControlWindow:
+    def __init__(self, stream_processor):
+        self.stream_processor = stream_processor
+        self.root = tk.Tk()
+        self.root.title("YOLOv10 Model Control")
+        self.root.geometry("300x250")
+        self.create_widgets()
+        self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
 
-# Initialize global variables
-max_counts = []  # List to store maximum counts for each interval
-start_time = time.time()  # Track start time for interval calculations
-last_upload_time = time.time()  # Track last upload time for BigQuery
-COUNTING_INTERVAL = 30  # Interval (in seconds) for counting objects
-UPLOAD_INTERVAL = 300  # Interval (in seconds) for uploading data to BigQuery
+    def create_widgets(self):
+        ttk.Label(self.root, text="Select YOLOv10 Model:").pack(pady=10)
+        for model in self.stream_processor.models.keys():
+            ttk.Button(self.root, text=model, command=lambda m=model: self.switch_model(m)).pack(pady=5)
+        
+        self.status_label = ttk.Label(self.root, text="Current Model: " + self.stream_processor.current_model_name)
+        self.status_label.pack(pady=10)
 
-def parse_arguments():
-    parser = argparse.ArgumentParser(description='Object Detection')
-    parser.add_argument('--rtsp_url', type=str, help='RTSP URL of the video stream')
-    parser.add_argument('--youtube_url', type=str, help='YouTube URL of the video stream')
-    parser.add_argument('--disable_bigquery', action='store_true', help='Disable data streaming to BigQuery')
-    parser.add_argument('--disable_twilio', action='store_true', help='Disable Twilio SMS alerts')
-    parser.add_argument('--people_threshold', type=int, default=20, help='Threshold for sending SMS alert')
-    return parser.parse_args()
+    def switch_model(self, model):
+        self.stream_processor.load_model(model)
+        self.update_status()
 
-def load_config():
-    with open('config.json', 'r') as config_file:
-        return json.load(config_file)
+    def update_status(self):
+        self.status_label.config(text="Current Model: " + self.stream_processor.current_model_name)
 
-def send_sms_alert(client, from_number, to_number, message):
-    if client:
-        try:
-            message = client.messages.create(
-                body=message,
-                from_=from_number,
-                to=to_number
-            )
-            print(f"SMS alert sent: {message.sid}")
-        except Exception as e:
-            print(f"Failed to send SMS: {e}")
-    else:
-        print("Twilio client not initialized. SMS alert not sent.")
+    def update(self):
+        self.root.update()
 
-def main():
-    global start_time, last_upload_time, max_counts
+    def on_closing(self):
+        if self.stream_processor:
+            self.stream_processor.stop()
+        self.root.quit()
 
-    # Parse command-line arguments
-    args = parse_arguments()
-    
-    # Load configuration
-    config = load_config()
+class StreamProcessor:
+    def __init__(self, config):
+        self.config = config
+        self.streams = {}
+        self.queues = {}
+        self.stop_event = threading.Event()
+        
+        self.models = {
+            'yolov10x.pt': None,
+            'yolov10l.pt': None,
+            'yolov10m.pt': None,
+            'yolov10s.pt': None,
+            'yolov10n.pt': None,
+        }
+        self.current_model_name = self.config['yolo_model']
+        self.current_model = None
+        
+        if not self.config['disable_yolo']:
+            self.load_model(self.current_model_name)
+        
+        if not self.config['disable_bigquery']:
+            self.bq_client = bigquery.Client.from_service_account_json(self.config['bigquery']['service_account_file'])
+            self.table_id = f"{self.config['bigquery']['project_id']}.{self.config['bigquery']['dataset_id']}.{self.config['bigquery']['table_id']}"
+        
+        if not self.config['disable_twilio']:
+            self.twilio_client = Client(self.config['twilio']['account_sid'], self.config['twilio']['auth_token'])
+        
+        self.max_counts = []
+        self.start_time = time.time()
+        self.last_upload_time = time.time()
+        
+        self.control_window = None
+        if self.config['debug_mode']:
+            self.control_window = ControlWindow(self)
 
-    # Initialize BigQuery client if not disabled
-    if not args.disable_bigquery:
-        bigquery_config = config['BigQuery']
-        client = bigquery.Client.from_service_account_json(bigquery_config['service_account_file'])
-        table_id = f"{bigquery_config['project_id']}.{bigquery_config['dataset_id']}.{bigquery_config['table_id']}"
-    else:
-        client = None
-        table_id = None
+    def load_model(self, model_name):
+        if self.models[model_name] is None:
+            logging.info(f"Loading new model: {model_name}")
+            self.models[model_name] = YOLO(model_name)
+        self.current_model = self.models[model_name]
+        self.current_model_name = model_name
+        logging.info(f"Switched to model: {model_name}")
+        
+        for queue in self.queues.values():
+            while not queue.empty():
+                queue.get()
 
-    # Initialize Twilio client if not disabled
-    if not args.disable_twilio:
-        twilio_config = config['Twilio']
-        twilio_client = Client(twilio_config['account_sid'], twilio_config['auth_token'])
-    else:
-        twilio_client = None
-        twilio_config = None
-
-    # Initialize video stream
-    if args.rtsp_url:
-        cap = cv2.VideoCapture(args.rtsp_url)
-    elif args.youtube_url:
-        cap = CamGear(source=args.youtube_url, stream_mode=True, logging=True).start()
-    else:
-        print("Error: Please provide either --rtsp_url or --youtube_url.")
-        return
-
-    if cap is None:
-        print("Error: Unable to open video stream.")
-        return
-
-    # Load YOLO model
-    model = YOLO('yolov8n.pt')  # Using YOLOv8 nano model for fast inference
-    labels = model.names
-
-    # Initialize variables for frame processing
-    frame_count = 0
-    skip_frames = 3  # Process every 3rd frame
-    frames_to_skip = 0
-
-    # Initialize visualization windows
-    bird_eye_view = np.zeros((500, 500, 3), dtype=np.uint8)
-    heatmap = np.zeros((500, 500), dtype=np.float32)
-
-    # Initialize centroid tracker
-    ct = CentroidTracker()
-
-    while True:
-        # Read frame from video stream
-        if args.rtsp_url:
+    def process_stream(self, stream_url, stream_name):
+        cap = cv2.VideoCapture(stream_url)
+        frame_count = 0
+        
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        logging.info(f"Stream {stream_name} native resolution: {width}x{height}")
+        
+        while not self.stop_event.is_set():
             ret, frame = cap.read()
             if not ret:
-                print("Error: Failed to receive frame.")
                 break
-        elif args.youtube_url:
-            frame = cap.read()
-            if frame is None:
-                print("Error: No frame received.")
-                break
+            
+            frame_count += 1
+            if frame_count % self.config['skip_frames'] != 0:
+                continue
+            
+            if self.config['resize_frame']:
+                frame = cv2.resize(frame, (self.config['frame_width'], self.config['frame_height']))
+            
+            if not self.config['disable_yolo'] and self.current_model:
+                results = self.current_model(frame)
+                frame = self.process_results(results, frame, stream_name, stream_url)
+            
+            self.queues[stream_name].put(frame)
+        
+        cap.release()
 
-        # Add this line here
-        frame = resize_frame(frame)
-
-        current_time = time.time()
-        frame_count += 1
-
-        # Skip frames if necessary
-        if frames_to_skip > 0:
-            frames_to_skip -= 1
-            continue
-        if frame_count % skip_frames != 0:
-            continue
-
-        # Perform object detection
-        results = model(frame)
-
-        # Initialize counters for detected objects
+    def process_results(self, results, frame, stream_name, stream_url):
         person_count = 0
         backpack_count = 0
         vehicle_count = 0
-        rects = []
-
-        # Clear the bird's eye view for the new frame
-        bird_eye_view.fill(0)
-
-        # Process detection results
+        
         for result in results:
             for box in result.boxes:
                 confidence = box.conf[0].item()
-                if confidence > confidence_threshold:
+                if confidence > self.config['confidence_threshold']:
                     class_id = int(box.cls[0])
-                    label = labels[class_id]
+                    label = self.current_model.names[class_id]
                     x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
                     
-                    # Update heatmap and bird's eye view
-                    center_x = int((x1 + x2) / 2)
-                    center_y = int((y1 + y2) / 2)
-                    mapped_x = int(center_x / frame.shape[1] * bird_eye_view.shape[1])
-                    mapped_y = int(center_y / frame.shape[0] * bird_eye_view.shape[0])
-                    heatmap[mapped_y, mapped_x] += 1
-                    cv2.circle(bird_eye_view, (mapped_x, mapped_y), 5, (0, 255, 0), -1)
-
-                    if label in desired_classes:
+                    if label in self.config['desired_classes']:
                         if label == 'person':
                             person_count += 1
                         elif label == 'backpack':
                             backpack_count += 1
-                        rects.append((x1, y1, x2, y2))
                         cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
-                    elif label in vehicle_classes:
+                    elif label in self.config['vehicle_classes']:
                         vehicle_count += 1
-                        rects.append((x1, y1, x2, y2))
                         cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 0, 255), 2)
+        
+        cv2.putText(frame, f"{stream_name} - Persons: {person_count}", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+        cv2.putText(frame, f"Backpacks: {backpack_count}", (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+        cv2.putText(frame, f"Vehicles: {vehicle_count}", (10, 90), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
+        cv2.putText(frame, f"Model: {self.current_model_name}", (frame.shape[1] - 300, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
+        
+        self.update_counts(stream_name, stream_url, person_count, backpack_count)
+        self.check_alerts(stream_name, person_count)
+        
+        return frame
 
-        # Record counts every COUNTING_INTERVAL seconds
-        if current_time - start_time >= COUNTING_INTERVAL:
-            max_counts.append({
-                "time": datetime.now(pytz.UTC).isoformat(),
-                "camera_model_number": "test_feed",
-                "rtsp_url": args.rtsp_url if args.rtsp_url else args.youtube_url,
+    def update_counts(self, stream_name, stream_url, person_count, backpack_count):
+        current_time = time.time()
+        if current_time - self.start_time >= self.config['counting_interval']:
+            self.max_counts.append({
+                "time": time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime()),
+                "camera_model_number": self.config['streams'].get(stream_name, {}).get('camera_model_number', ''),
+                "rtsp_url": stream_url,
                 "max_people_detected": person_count,
                 "max_backpacks_detected": backpack_count,
             })
-            start_time = current_time
+            self.start_time = current_time
 
-        # Upload data to BigQuery every UPLOAD_INTERVAL seconds
-        if current_time - last_upload_time >= UPLOAD_INTERVAL and not args.disable_bigquery:
-            if max_counts:
-                errors = client.insert_rows_json(table_id, max_counts)
+    def check_alerts(self, stream_name, person_count):
+        if not self.config['disable_twilio'] and person_count > self.config['people_threshold']:
+            current_time = time.time()
+            if current_time - self.last_upload_time >= 60:
+                alert_message = f"Alert: {person_count} people detected in {stream_name}, exceeding threshold of {self.config['people_threshold']}."
+                self.send_sms_alert(alert_message)
+                self.last_upload_time = current_time
+
+    def send_sms_alert(self, message):
+        try:
+            message = self.twilio_client.messages.create(
+                body=message,
+                from_=self.config['twilio']['from_number'],
+                to=self.config['twilio']['to_number']
+            )
+            print(f"SMS alert sent: {message.sid}")
+        except Exception as e:
+            print(f"Failed to send SMS: {e}")
+
+    def upload_to_bigquery(self):
+        if not self.config['disable_bigquery'] and self.max_counts:
+            try:
+                errors = self.bq_client.insert_rows_json(self.table_id, self.max_counts)
                 if errors:
                     print(f"Encountered errors while inserting rows: {errors}")
+                    for error in errors:
+                        print(f"Error details: {error}")
                 else:
-                    print(f"Successfully uploaded {len(max_counts)} rows to BigQuery")
-                max_counts = []
-            last_upload_time = current_time
+                    print(f"Successfully uploaded {len(self.max_counts)} rows to BigQuery")
+                self.max_counts = []
+            except Exception as e:
+                print(f"An error occurred during BigQuery upload: {e}")
 
-        # Send SMS alert if person count exceeds threshold
-        if not args.disable_twilio and person_count > args.people_threshold and current_time - last_upload_time >= 60:
-            alert_message = f"Alert: {person_count} people detected, exceeding threshold of {args.people_threshold}."
-            send_sms_alert(twilio_client, twilio_config['from_number'], twilio_config['to_number'], alert_message)
-            last_upload_time = current_time
+    def stop(self):
+        logging.info("Stopping StreamProcessor...")
+        self.stop_event.set()
+        for thread in self.streams.values():
+            thread.join()
+        cv2.destroyAllWindows()
+        logging.info("StreamProcessor stopped.")
 
-        # Display object counts on the frame
-        cv2.putText(frame, f"Persons: {person_count}", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
-        cv2.putText(frame, f"Backpacks: {backpack_count}", (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
-        cv2.putText(frame, f"Vehicles: {vehicle_count}", (10, 90), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
+    def start(self):
+        for stream_name, stream_config in self.config['streams'].items():
+            stream_url = stream_config['url']
+            self.queues[stream_name] = queue.Queue(maxsize=1)
+            thread = threading.Thread(target=self.process_stream, args=(stream_url, stream_name))
+            thread.start()
+            self.streams[stream_name] = thread
+        
+        try:
+            while not self.stop_event.is_set():
+                for stream_name in self.streams:
+                    if not self.queues[stream_name].empty():
+                        frame = self.queues[stream_name].get()
+                        cv2.imshow(stream_name, frame)
+                
+                if self.control_window:
+                    self.control_window.update()
+                
+                if cv2.waitKey(1) & 0xFF == ord('q'):
+                    break
+                
+                current_time = time.time()
+                if current_time - self.last_upload_time >= self.config['upload_interval']:
+                    logging.info("Uploading to BigQuery...")
+                    logging.info(f"Max counts: {self.max_counts}")
+                    self.upload_to_bigquery()
+                    self.last_upload_time = current_time
+        except KeyboardInterrupt:
+            logging.info("Keyboard interrupt received. Stopping...")
+        finally:
+            self.stop()
 
-        # Display the processed frame
-        cv2.imshow('frame', frame)
+def check_bigquery_table(bq_client, table_id):
+    try:
+        table = bq_client.get_table(table_id)
+        expected_schema = [
+            bigquery.SchemaField("time", "TIMESTAMP", mode="REQUIRED"),
+            bigquery.SchemaField("camera_model_number", "STRING", mode="NULLABLE"),
+            bigquery.SchemaField("rtsp_url", "STRING", mode="REQUIRED"),
+            bigquery.SchemaField("max_people_detected", "INTEGER", mode="REQUIRED"),
+            bigquery.SchemaField("max_backpacks_detected", "INTEGER", mode="REQUIRED"),
+        ]
+        
+        if table.schema != expected_schema:
+            print("BigQuery table schema does not match the expected schema.")
+            print("Expected schema:", expected_schema)
+            print("Actual schema:", table.schema)
+            return False
+        return True
+    except Exception as e:
+        print(f"Error checking BigQuery table: {e}")
+        return False
 
-        # Display counts on the bird's eye view
-        cv2.putText(bird_eye_view, f"Persons: {person_count}", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
-        cv2.putText(bird_eye_view, f"Backpacks: {backpack_count}", (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
-        cv2.putText(bird_eye_view, f"Vehicles: {vehicle_count}", (10, 90), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
-
-        # Apply colormap to heatmap
-        heatmap_img = cv2.applyColorMap((heatmap / np.max(heatmap) * 255).astype(np.uint8), cv2.COLORMAP_JET)
-
-        # Display heatmap and bird's eye view
-        cv2.imshow('Heatmap', heatmap_img)
-        cv2.imshow('Bird Eye View', bird_eye_view)
-
-        # Print person count to the terminal
-        print(f"Persons detected: {person_count}")
-
-        # Trigger alert if person count exceeds threshold
-        if person_count > alert_threshold:
-            print("Alert: High number of people detected!")
-
-        # Handle key presses
-        key = cv2.waitKey(1) & 0xFF
-        if key == ord('q'):
-            break
-        elif key == ord('s'):  # Skip 100 frames
-            frames_to_skip = 100
-        elif key == ord('t'):  # Skip 10 seconds (assuming ~30 FPS)
-            frames_to_skip = 300
-
-    # Clean up
-    cv2.destroyAllWindows()
-    if args.rtsp_url:
-        cap.release()
-    elif args.youtube_url:
-        cap.stop()
+def load_config(config_path):
+    with open(config_path, 'r') as config_file:
+        return yaml.safe_load(config_file)
 
 if __name__ == "__main__":
-    main()
+    config = load_config('config.yaml')
+    processor = StreamProcessor(config)
+    
+    if not config['disable_bigquery']:
+        if check_bigquery_table(processor.bq_client, processor.table_id):
+            processor.start()
+        else:
+            print("Please update the BigQuery table schema before running the script.")
+    else:
+        processor.start()
