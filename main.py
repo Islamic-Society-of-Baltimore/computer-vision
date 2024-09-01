@@ -236,7 +236,7 @@ class StreamProcessor:
                     self.upload_to_bigquery()
                     self.last_upload_time = current_time
         except KeyboardInterrupt:
-            logging.info("Keyboard interrupt received. Stopping...")
+            logging.info("Keyboard interrupt received. Stopping..")
         finally:
             self.stop()
 
