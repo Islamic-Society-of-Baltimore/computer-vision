@@ -59,7 +59,6 @@ class StreamProcessor:
             'yolov10l.pt': None,
             'yolov10m.pt': None,
             'yolov10s.pt': None,
-            'yolov10n.pt': None,
         }
         self.current_model_name = self.config['yolo_model']
         self.current_model = None
