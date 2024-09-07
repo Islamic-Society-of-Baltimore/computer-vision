@@ -42,7 +42,7 @@ class StreamProcessor:
                 frame = cv2.resize(frame, self.config.get_frame_size())
             
             yolo_model = self.model_manager.get_current_model()
-            processed_frame, object_counts = yolo_model.process_frame(frame)
+            processed_frame, object_counts = yolo_model.process_frame(frame, stream_name)
             
             self.result_processor.process_results(stream_name, stream_url, object_counts)
             

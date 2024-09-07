@@ -51,9 +51,18 @@ class Config:
         """Check if debug mode is enabled."""
         return self.get('debug_mode', False)
 
-    def get_yolo_model_path(self) -> str:
-        """Get the path to the YOLO model weights."""
-        model_name = self.get('yolo_model', 'yolov10n.pt')
+    def get_yolo_model_path(self, model_name: str = None) -> str:
+        """
+        Get the path to the YOLO model weights.
+        
+        Args:
+            model_name (str, optional): Name of the model file. If None, uses the default from config.
+
+        Returns:
+            str: Full path to the model weights file.
+        """
+        if model_name is None:
+            model_name = self.get('yolo_model', 'yolov10n.pt')
         return os.path.join(os.path.dirname(os.path.dirname(__file__)), 'models', 'weights', model_name)
 
 

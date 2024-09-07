@@ -7,13 +7,13 @@ class ModelManager:
     def __init__(self, config):
         self.config = config
         self.models: Dict[str, Optional[YOLOModel]] = {
-            'yolov10n.pt': None,
+            'yolov8n.pt': None,
             'yolov10s.pt': None,
             'yolov10m.pt': None,
             'yolov10l.pt': None,
             'yolov10x.pt': None,
         }
-        self.current_model_name: str = self.config.get('yolo_model', 'yolov10n.pt')
+        self.current_model_name: str = self.config.get('yolo_model', 'yolov8n.pt')
         self.current_model: Optional[YOLOModel] = None
         self.load_model(self.current_model_name)
 
@@ -32,9 +32,7 @@ class ModelManager:
             model_path = self.config.get_yolo_model_path(model_name)
             self.models[model_name] = YOLOModel(
                 model_path,
-                self.config.get_confidence_threshold(),
-                self.config.get_desired_classes(),
-                self.config.get_vehicle_classes()
+                self.config
             )
 
         self.current_model = self.models[model_name]
