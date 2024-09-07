@@ -54,7 +54,8 @@ class Config:
     def get_yolo_model_path(self) -> str:
         """Get the path to the YOLO model weights."""
         model_name = self.get('yolo_model', 'yolov10n.pt')
-        return os.path.join('models', 'weights', model_name)
+        return os.path.join(os.path.dirname(os.path.dirname(__file__)), 'models', 'weights', model_name)
+
 
     def get_frame_size(self) -> tuple:
         """Get the frame size for resizing."""
