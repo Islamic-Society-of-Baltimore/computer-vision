@@ -1,2 +1,4 @@
 config.json
 isb-bigquery-project.json
+*.pyc
+*.pt

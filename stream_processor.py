@@ -11,6 +11,9 @@ import threading
 import queue
 import logging
 from control_window import ControlWindow
+import torch
+import torchvision.transforms as transforms
+
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
@@ -60,46 +63,43 @@ class StreamProcessor:
             while not queue.empty():
                 queue.get()
 
-    def process_stream(self, stream_url, stream_name):
-        cap = cv2.VideoCapture(stream_url)
-        frame_count = 0
+    def preprocess_image(self, frame):
+        # Convert BGR to RGB
+        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        logging.info(f"Stream {stream_name} native resolution: {width}x{height}")
+        # Convert to PyTorch tensor
+        frame_tensor = torch.from_numpy(frame_rgb).permute(2, 0, 1).float().div(255.0).unsqueeze(0)
         
-        while not self.stop_event.is_set():
-            ret, frame = cap.read()
-            if not ret:
-                break
-            
-            frame_count += 1
-            if frame_count % self.config['skip_frames'] != 0:
-                continue
-            
-            if self.config['resize_frame']:
-                frame = cv2.resize(frame, (self.config['frame_width'], self.config['frame_height']))
-            
-            if not self.config['disable_yolo'] and self.current_model:
-                results = self.current_model(frame)
-                frame = self.process_results(results, frame, stream_name, stream_url)
-            
-            self.queues[stream_name].put(frame)
+        # Move to GPU
+        frame_tensor = frame_tensor.cuda()
         
-        cap.release()
+        # Resize
+        resize = transforms.Resize((self.config['frame_height'], self.config['frame_width']))
+        frame_resized = resize(frame_tensor)
+        
+        return frame_resized
 
-    def process_results(self, results, frame, stream_name, stream_url):
+    def tensor_to_numpy(self, tensor):
+        # Move tensor to CPU, convert to numpy, and ensure it's in the correct format for OpenCV
+        numpy_image = tensor.squeeze(0).permute(1, 2, 0).mul(255).byte().cpu().numpy()
+        return cv2.cvtColor(numpy_image, cv2.COLOR_RGB2BGR)  # Convert back to BGR for OpenCV
+
+    def process_results(self, results, frame_tensor, stream_name, stream_url):
+        # Convert tensor to numpy for OpenCV operations
+        frame = self.tensor_to_numpy(frame_tensor)
+        
         person_count = 0
         backpack_count = 0
         vehicle_count = 0
         
         for result in results:
-            for box in result.boxes:
-                confidence = box.conf[0].item()
+            boxes = result.boxes.cpu().numpy()  # Move boxes to CPU and convert to numpy
+            for box in boxes:
+                confidence = box.conf[0]
                 if confidence > self.config['confidence_threshold']:
                     class_id = int(box.cls[0])
                     label = self.current_model.names[class_id]
-                    x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+                    x1, y1, x2, y2 = map(int, box.xyxy[0])
                     
                     if label in self.config['desired_classes']:
                         if label == 'person':
@@ -120,6 +120,34 @@ class StreamProcessor:
         self.check_alerts(stream_name, person_count)
         
         return frame
+
+    def process_stream(self, stream_url, stream_name):
+        cap = cv2.VideoCapture(stream_url)
+        frame_count = 0
+        
+        while not self.stop_event.is_set():
+            ret, frame = cap.read()
+            if not ret:
+                break
+            
+            frame_count += 1
+            if frame_count % self.config['skip_frames'] != 0:
+                continue
+            
+            if self.config['resize_frame']:
+                frame_tensor = self.preprocess_image(frame)
+            else:
+                frame_tensor = torch.from_numpy(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)).permute(2, 0, 1).float().div(255.0).unsqueeze(0).cuda()
+            
+            if not self.config['disable_yolo'] and self.current_model:
+                results = self.current_model(frame_tensor)
+                processed_frame = self.process_results(results, frame_tensor, stream_name, stream_url)
+            else:
+                processed_frame = self.tensor_to_numpy(frame_tensor)
+            
+            self.queues[stream_name].put(processed_frame)
+        
+        cap.release()
 
     def update_counts(self, stream_name, stream_url, person_count, backpack_count):
         current_time = time.time()
