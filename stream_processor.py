@@ -9,8 +9,6 @@ import yaml
 from twilio.rest import Client
 import threading
 import queue
-import tkinter as tk
-from tkinter import ttk
 import logging
 from control_window import ControlWindow
 

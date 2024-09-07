@@ -1,6 +1,5 @@
 import tkinter as tk
 from tkinter import ttk
-from stream_processor import StreamProcessor
 
 class ControlWindow:
     def __init__(self, stream_processor):
