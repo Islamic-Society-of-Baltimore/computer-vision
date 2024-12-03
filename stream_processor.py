@@ -46,6 +46,20 @@ class StreamProcessor:
         self.max_counts = []
         self.start_time = time.time()
         self.last_upload_time = time.time()
+
+         # Add these lines to control YOLO logging
+        import logging
+        logging.getLogger("ultralytics").setLevel(logging.WARNING)  # Only show warnings and errors from YOLO
+        
+        # Optional: Create a custom logger for StreamProcessor
+        self.logger = logging.getLogger("StreamProcessor")
+        if self.config.get('debug_mode', False):
+            self.logger.setLevel(logging.DEBUG)
+        else:
+            self.logger.setLevel(logging.INFO)
+            
+        # Modify BigQuery upload logging to debug level
+        self.upload_count = 0
         
         self.control_window = None
         if self.config['debug_mode']:
@@ -123,6 +137,13 @@ class StreamProcessor:
 
     def process_stream(self, stream_url, stream_name):
         cap = cv2.VideoCapture(stream_url)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # Add this line
+        
+        # Optional performance settings
+        # These can help reduce latency and CPU usage
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc('M', 'J', 'P', 'G'))
+        cap.set(cv2.CAP_PROP_FPS, 30)
+
         frame_count = 0
         
         while not self.stop_event.is_set():

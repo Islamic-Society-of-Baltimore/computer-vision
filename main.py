@@ -1,19 +1,34 @@
-import cv2
-import numpy as np
-from ultralytics import YOLO
-import time
-import pytz
 from google.cloud import bigquery
-from vidgear.gears import CamGear
 import yaml
-from twilio.rest import Client
-import threading
-import queue
 import logging
-from control_window import ControlWindow
 from stream_processor import StreamProcessor
 
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+import logging
+import sys
+
+def setup_logging(debug_mode=False):
+    # Create a custom formatter
+    formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
+    
+    # Set up console handler with custom formatting
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setFormatter(formatter)
+    
+    # Configure root logger
+    root_logger = logging.getLogger()
+    root_logger.handlers = []  # Remove existing handlers
+    root_logger.addHandler(console_handler)
+    
+    # Set appropriate log level
+    if debug_mode:
+        root_logger.setLevel(logging.DEBUG)
+    else:
+        root_logger.setLevel(logging.INFO)
+    
+    # Silence other chatty loggers
+    logging.getLogger("ultralytics").setLevel(logging.WARNING)
+    logging.getLogger("PIL").setLevel(logging.WARNING)
+    logging.getLogger("matplotlib").setLevel(logging.WARNING)
 
 def check_bigquery_table(bq_client, table_id):
     try:
@@ -42,6 +57,7 @@ def load_config(config_path):
 
 if __name__ == "__main__":
     config = load_config('config.yaml')
+    setup_logging(config.get('debug_mode', False))
     processor = StreamProcessor(config)
     
     if not config['disable_bigquery']:
