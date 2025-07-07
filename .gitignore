@@ -1,4 +1,42 @@
+# Configuration files with sensitive data
 config.json
 isb-bigquery-project.json
+
+# Python cache
 *.pyc
+__pycache__/
+*.pyo
+*.pyd
+
+# Model files
 *.pt
+*.pth
+*.onnx
+
+# Logs
+logs/
+*.log
+*.log.*
+
+# Alert tracking
+alert_timestamps.json
+
+# IDE and system files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+
+# Environment files
+.env
+.env.local
+venv/
+env/
