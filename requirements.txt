@@ -1,5 +1,5 @@
 comet_ml==3.43.2
-numpy<2.0.0
+# numpy<2.0.0
 pixabay==0.0.5
 protobuf==5.27.1
 python-dotenv==1.0.1
@@ -23,7 +23,8 @@ onnxslim==0.1.31
 onnxruntime-gpu==1.18.0
 gradio==4.31.5
 opencv-python==4.9.0.80
-psutil==5.9.8
+psutil==7.0.0
 py-cpuinfo==9.0.0
 huggingface-hub==0.23.2
 safetensors==0.4.3
+concurrent-log-handler==0.9.28

@@ -1,0 +1,30 @@
+# Watchdog Configuration File
+watchdog:
+  # Process to monitor
+  process_name: "main.py"
+  
+  # Check interval in seconds
+  check_interval: 10
+  
+  # Heartbeat settings
+  heartbeat:
+    # Maximum age of heartbeat file in seconds before restart
+    max_age_seconds: 120
+    # Heartbeat file created by main.py
+    main_heartbeat_file: "logs/main_heartbeat.txt"
+    # Watchdog's own heartbeat file
+    watchdog_heartbeat_file: "logs/watchdog_heartbeat.txt"
+  
+  # Restart settings
+  restart:
+    # Delay before restarting process
+    delay_seconds: 5
+    # Maximum restart attempts before giving up
+    max_attempts: 5
+    # Reset attempt counter after this many seconds of stable running
+    reset_after_seconds: 300
+  
+  # Logging
+  logging:
+    level: "INFO"
+    file: "logs/watchdog.log"
