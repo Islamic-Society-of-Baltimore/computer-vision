@@ -1,2 +1,7 @@
 config.json
+isb-bigquery-project.json# Sensitive files
 isb-bigquery-project.json
+*.json
+config.yaml
+.env
+
